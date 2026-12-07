@@ -51,12 +51,18 @@ class FuenteSQL:
     es de lectura y las tablas propias viven en otra.
     """
 
-    COLUMNAS = ["timestamp", "entity_id", "activepower", "totalpowerfactor",
-                "activeenergyimport", "v1", "v2", "v3"]
+    # En CrateDB la columna de tiempo se llama time_index, no timestamp.
+    # Confirmado por el equipo de Sistemas en octubre de 2026.
+    COL_TIEMPO_FUENTE = os.getenv("EVISOR_FUENTE_COL_TIEMPO", "time_index")
+    TABLA = os.getenv("EVISOR_FUENTE_TABLA", "etsmartmeter")
 
-    def __init__(self, url=None, tabla=None, prefijo=None):
+    OTRAS_COLUMNAS = ["entity_id", "activepower", "totalpowerfactor",
+                      "activeenergyimport", "v1", "v2", "v3"]
+
+    def __init__(self, url=None, tabla=None, prefijo=None, col_tiempo=None):
         self.url = url or os.getenv("EVISOR_FUENTE_URL", "")
-        self.tabla = tabla or os.getenv("EVISOR_FUENTE_TABLA", "mediciones")
+        self.tabla = tabla or self.TABLA
+        self.col_tiempo = col_tiempo or self.COL_TIEMPO_FUENTE
         self.prefijo = prefijo or config.PREFIJO_MEDIDOR
 
     def leer(self, desde=None):
@@ -67,17 +73,17 @@ class FuenteSQL:
             )
         from sqlalchemy import create_engine, text
 
-        columnas = ", ".join(self.COLUMNAS)
+        columnas = ", ".join([self.col_tiempo] + self.OTRAS_COLUMNAS)
         sql = f"SELECT {columnas} FROM {self.tabla} WHERE entity_id LIKE :pre"
         params = {"pre": self.prefijo + "%"}
         if desde is not None:
-            sql += " AND timestamp >= :desde"
+            sql += f" AND {self.col_tiempo} >= :desde"
             params["desde"] = desde.to_pydatetime()
-        sql += " ORDER BY entity_id, timestamp"
+        sql += f" ORDER BY entity_id, {self.col_tiempo}"
 
         motor = create_engine(self.url, future=True)
         df = pd.read_sql(text(sql), motor, params=params)
-        return df.rename(columns={"timestamp": config.COL_TIEMPO})
+        return df.rename(columns={self.col_tiempo: config.COL_TIEMPO})
 
 
 class FuenteAPI:
