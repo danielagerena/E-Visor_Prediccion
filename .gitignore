@@ -31,3 +31,4 @@ Thumbs.db
 datos/datos_crudos_consolidados.csv
 verificacion.csv
 evisor.db
+resultados/anomalias/residuales.csv.gz
