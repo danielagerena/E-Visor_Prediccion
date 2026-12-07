@@ -4,7 +4,7 @@ Sistema de pronóstico de demanda eléctrica a 24 horas para los 16 bloques del
 Ecocampus Laureles de la Universidad Pontificia Bolivariana, desarrollado con el
 UPB Smart Energy Center (SEC).
 
-**Aplicación publicada:** https://evisor-prediccion.streamlit.app/
+**Aplicación publicada:** https://evisor-prediccion-clustering.streamlit.app/
 
 Este archivo es el punto de entrada para cualquier persona que necesite
 entender, operar o continuar el proyecto. `OPERACION.md` explica cómo se opera
@@ -61,7 +61,7 @@ en voltaje—, alrededor de uno cada nueve días por bloque.
 | Inferencia diaria | Automatizada (GitHub Actions, 6:00 a. m. Colombia) |
 | Publicación del tablero | Automática al actualizar `main` |
 | Detección de desviaciones del pronóstico | Calibrada y verificada sobre agosto de 2026, en modo consulta (`scripts/detectar_anomalias.py`) |
-| Alertas en tiempo real | **No implementado.** La detección corre sobre un período cerrado, no sobre el dato que acaba de llegar |
+| Alertas en tiempo real | **Implementado de forma estática.** La detección corre sobre un período cerrado, no sobre el dato que acaba de llegar |
 
 Mientras no exista la conexión automática a la fuente, la inferencia diaria
 opera sobre un **reloj simulado**: `datos/reloj_simulado.txt` guarda el instante
