@@ -15,12 +15,14 @@ decisión de análisis.
 
 ## 1. Qué hace el sistema
 
-Dos procesos independientes que solo comparten la fuente de datos:
+Tres procesos. Los dos primeros son independientes y solo comparten la fuente
+de datos; el tercero se apoya en el pronóstico.
 
 | Proceso | Qué responde | Cuándo se ejecuta |
 |---|---|---|
 | **Pronóstico** | Cuánto va a consumir cada bloque en las próximas 24 horas | Diario y automático |
 | **Agrupamiento** | Qué bloques comparten ritmo de uso, calidad de energía o condiciones de voltaje | Puntual, al cerrar un período |
+| **Vigilancia** | Qué días y qué bloques se desviaron de lo esperado lo suficiente para preguntar qué pasó | Puntual, sobre un período cerrado |
 
 El pronóstico predice de forma conjunta tres variables —potencia activa, factor
 de potencia y voltaje promedio— en pasos de 10 minutos, con un único modelo para
@@ -38,6 +40,14 @@ vio agosto. El que corre en producción es `modelo_produccion`, reentrenado con
 todo el período incluido agosto. Las cifras son por tanto una estimación del
 desempeño esperado del modelo desplegado, no una medición sobre él.
 
+La vigilancia no es un modelo nuevo: usa el error del pronóstico como medida de
+lo normal. Se caracteriza cuánto se equivoca habitualmente el modelo en cada
+bloque, variable, distancia de pronóstico y franja horaria, y se marca una
+desviación cuando el error se aparta de ese comportamiento habitual más de 2,5
+desviaciones estándar y se mantiene así 60 minutos. Sobre agosto de 2026 la
+regla produce 131 eventos —54 en potencia activa, 57 en factor de potencia y 20
+en voltaje—, alrededor de uno cada nueve días por bloque.
+
 ---
 
 ## 2. Estado actual y lo que falta
@@ -50,7 +60,8 @@ desempeño esperado del modelo desplegado, no una medición sobre él.
 | Entrenamiento del modelo | Reproducible (`notebooks/`, en Colab con GPU) |
 | Inferencia diaria | Automatizada (GitHub Actions, 6:00 a. m. Colombia) |
 | Publicación del tablero | Automática al actualizar `main` |
-| Detección de anomalías y alertas | **No implementado.** Siguiente fase |
+| Detección de desviaciones del pronóstico | Calibrada y verificada sobre agosto de 2026, en modo consulta (`scripts/detectar_anomalias.py`) |
+| Alertas en tiempo real | **No implementado.** La detección corre sobre un período cerrado, no sobre el dato que acaba de llegar |
 
 Mientras no exista la conexión automática a la fuente, la inferencia diaria
 opera sobre un **reloj simulado**: `datos/reloj_simulado.txt` guarda el instante
@@ -65,7 +76,9 @@ contra los datos reales de ese día.
 ```
 app/                      Aplicación Streamlit (no carga el modelo, solo lee resultados)
   Tablero.py                Punto de entrada: predicción a 24 horas por bloque
-  pages/                    Páginas adicionales (perfiles de consumo)
+  pages/
+    1_Perfiles_de_Consumo.py  Resultados del agrupamiento
+    2_Vigilancia.py           Días y bloques con desviaciones del pronóstico
 datos/                    Datos de entrada y salidas del proceso diario
   datos_preprocesados_10min.csv   Rejilla de 10 minutos, insumo del modelo
   predicciones.csv                Última predicción publicada
@@ -74,7 +87,8 @@ datos/                    Datos de entrada y salidas del proceso diario
 docs/                     Informe metodológico y capturas
 modelos/v4/               Modelo entrenado, límites de escalado y métricas
 notebooks/                Entrenamiento y análisis exploratorio
-resultados/               Salidas de los análisis (agrupamiento, energía)
+resultados/               Salidas de los análisis
+  anomalias/                Perfil de error, regla calibrada y eventos detectados
 scripts/                  Análisis y utilidades ejecutables
 src/                      Paquete principal
 tests/                    Pruebas del preprocesamiento, calidad, base y alertas
@@ -167,6 +181,54 @@ de producción sí lo vio, así que medir sobre ese mes con él no significa nad
 Imprime cuatro escenarios, incluido el error sin B8_CPA, que es el que reporta
 el informe.
 
+### Vigilancia: detectar desviaciones del pronóstico
+
+Son cuatro pasos y hay que correrlos en orden, porque cada uno consume la salida
+del anterior. Todo queda en `resultados/anomalias/`.
+
+**1. Medir el error histórico del modelo.** Predice una y otra vez sobre el
+período de prueba, cada hora, y guarda cada error junto con el bloque, la
+variable, la distancia de pronóstico y la franja horaria.
+
+```bash
+python scripts/historial_residuales.py \
+    --artefactos modelos/v4 --nombre modelo_global \
+    --csv datos/datos_preprocesados_10min.csv
+```
+
+Produce `residuales.csv.gz` (29 MB, excluido del repositorio), `perfil_error.csv`
+con el error habitual y el umbral de cada combinación, y `calidad_modelo.csv`.
+
+**2. Elegir la regla.** Prueba combinaciones de umbral y permanencia, y muestra
+cuántas alertas daría cada una.
+
+```bash
+python scripts/calibrar_alertas.py --variable activepower
+```
+
+Conviene repetirlo con `--variable totalpowerfactor` y `--variable
+voltaje_promedio` para comprobar que la regla elegida sirve en las tres. Deja
+`regla_alerta.csv`.
+
+**3. Aplicar la regla.** Con los valores ya decididos, que son los que están por
+omisión (2,5 desviaciones, 6 puntos seguidos, pausa de 3):
+
+```bash
+python scripts/detectar_anomalias.py
+```
+
+Produce `serie_vigilancia.csv.gz`, que es lo que lee el tablero, y `eventos.csv`
+con un renglón por desviación. Imprime además los días con más bloques
+afectados, que son los que conviene preguntar.
+
+**4. Ver un caso concreto**, opcional, para el informe o para revisar a mano:
+
+```bash
+python scripts/figura_alertas.py --bloque B15_BIBL --fecha 2026-08-25
+```
+
+Sin `--bloque` ni `--fecha` toma el día con más bloques afectados.
+
 ---
 
 ## 5. Automatización
@@ -214,7 +276,8 @@ entorno:
 |---|---|
 | `EVISOR_DB_URL` | Conexión a la base de datos del proyecto |
 | `EVISOR_FUENTE_URL` | Conexión de solo lectura a la base de origen (CrateDB) |
-| `EVISOR_FUENTE_TABLA` | Nombre de la tabla de origen, si no es `mediciones` |
+| `EVISOR_FUENTE_TABLA` | Nombre de la tabla de origen. Por omisión `etsmartmeter` |
+| `EVISOR_FUENTE_COL_TIEMPO` | Nombre de la columna de tiempo de origen. Por omisión `time_index` |
 | `EVISOR_PROVEEDOR_URL`, `EVISOR_PROVEEDOR_TOKEN` | Acceso por API, si llegara a existir |
 | `EVISOR_MODELOS` | Carpeta de artefactos. Por omisión `modelos/v4` |
 | `EVISOR_SMTP_*`, `EVISOR_ALERTAS_A` | Envío de alertas |
@@ -242,6 +305,19 @@ entorno:
   lo cubren.
 - **La ingesta vuelve a leer 72 horas en cada corrida**, no solo lo nuevo. El
   cálculo de los incrementos de energía necesita contexto anterior.
+- **El umbral de la vigilancia se mide desde el error medio del modelo, no desde
+  cero.** Varios bloques tienen un sesgo estable: el modelo les predice de más o
+  de menos de forma constante. Medido desde cero, ese sesgo cuenta como
+  desviación y esos bloques copan las alertas. Al medirlo desde el sesgo,
+  B17_POLI pasó de 880 minutos de alerta al día a 9 eventos en todo el mes.
+- **El umbral se calcula por franja horaria**, no uno solo para todo el día. De
+  madrugada el consumo es plano y el modelo acierta mucho; en jornada se mueve y
+  el error normal es mayor. Un umbral único alertaría de día y casi nunca de
+  noche.
+- **Una condición sostenida es una sola alerta.** La regla exige 60 minutos
+  seguidos por encima del umbral y tolera huecos de hasta 30 minutos sin cerrar
+  el evento. Sin esa tolerancia, un parpadeo partiría una misma anomalía en
+  varias.
 
 ## 9. Limitaciones conocidas
 
@@ -263,6 +339,20 @@ entorno:
   `promover.py`. Rehacer esa compuerta es trabajo pendiente.
 - El repositorio versiona un CSV de 43 MB. Cada actualización guarda una copia
   completa en el historial; conviene pasarlo a formato comprimido.
+- **La vigilancia no corre en tiempo real.** La detección se aplica sobre un
+  período ya cerrado y sus resultados se publican como archivo. Detectar sobre el
+  dato que acaba de llegar exige que la ingesta sea automática, que es el paso
+  que falta.
+- **Ninguna desviación detectada está confirmada todavía.** La regla está
+  calibrada estadísticamente, pero falta que el equipo del SEC verifique si los
+  días señalados corresponden a eventos reales. El candidato más claro es
+  B15_BIBL el 25 de agosto de 2026, cuyo consumo cae bruscamente hacia las 19:00.
+- **Falta la prueba de sensibilidad.** No se ha medido qué tan grande debe ser
+  una anomalía para que la regla la detecte. Se haría inyectando desviaciones
+  artificiales de tamaño conocido en los datos de prueba.
+- Los cuatro scripts de la vigilancia no tienen pruebas automáticas.
+  `test_alertas.py` cubre el motor de correo de `src/alertas.py`, que es anterior
+  y no tiene relación con la detección.
 
 ## 10. Autoría
 
